@@ -452,8 +452,12 @@ if (fs.existsSync(zipRoot)) {
               + `（renderPage 只画了 ${JSON.stringify([...yTopIn.keys()])}）`);
             continue;
           }
-          /* 该行条纹带的 y 范围：与 renderer 一致（行高居中）*/
-          const top = yTopIn.get(r) + ((heightsIn[r] || 0) - trackHIn) / 2;
+          /* 该行条纹带的 y 范围：与 renderer 一致。
+             ★ 2026-12-06 起轨道带**贴行顶**（不再行内居中）——
+               行内布局改为 [轨道带][标签层][25% 间隔]，
+               轨道带居中会让间隔被上下均分，视觉上忽大忽小。
+               这里必须跟着改，否则测试会误报「没画条纹」。*/
+          const top = yTopIn.get(r);
           const bot = top + trackHIn;
           const inRow = stripeRects.filter((q) => q.y + 0.5 >= top && q.y <= bot);
           const good = inRow.filter((q) => q.w > 0.5);

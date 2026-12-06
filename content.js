@@ -612,6 +612,26 @@ danRowLabel: DAN_VERSION_LABEL,
    * @param {object} bm 谱面
    * @param {object} cfg 已套用紧凑几何量的配置
    */
+  /**
+   * 跳到下一个/上一个「能让小节线对齐」的密度档位。
+   *
+   * @param {number} dir +1 = 更密（更大），-1 = 更疏（更小）
+   * @returns {number} 新的密度（没有候选时返回原值）
+   */
+  function stepDensity(dir) {
+    if (!state.bm || !state.cfg) return state.userCfg.pixelsPerSecond || 0;
+    var L = window.OSU_TAIKO_LAYOUT;
+    var cands = L.alignedDensityCandidates(state.bm, state.cfg);
+    if (!cands.length) return state.userCfg.pixelsPerSecond || 0;
+    /* 当前值：用户设过就用用户的，没设过用自动密度 */
+    var cur = state.userCfg.pixelsPerSecond > 0
+      ? state.userCfg.pixelsPerSecond
+      : fitDensity(state.bm, state.cfg);
+    var next = L.nextDensityCandidate(cands, cur, dir);
+    /* 到顶/到底就停住，不绕回 —— 绕回会让「按到底」看起来像「跳到最密」 */
+    return next === null ? cur : next;
+  }
+
   function fitDensity(bm, cfg) {
     var L = window.OSU_TAIKO_LAYOUT;
     var aligned = L.alignPixelsPerSecond(bm, cfg);
@@ -768,7 +788,11 @@ danRowLabel: DAN_VERSION_LABEL,
       '    <button class="iconbtn" id="top" title="回到开头">⤒</button>',
       '  </div>',
       '  <div class="tools">',
-      '    <label>密度 <input type="number" id="pps" min="40" max="1200" step="5" value="0"> px/s（0=自动）</label>',
+      /* ★ 密度的**上下箭头**用来跳到「能让小节线对齐」的档位
+         （一行恰好装 3/4/5/… 个小节 —— 见 layout.js 的 alignedDensityCandidates）。
+         step 故意设成 1：原生箭头按一下只动 1，由脚本接管后改写成
+         「下一个合适的档位」。手输任意值仍然允许（变速谱对不齐是正常的）。*/
+      '    <label>密度 <input type="number" id="pps" min="40" max="1200" step="1" value="0"> px/s（0=自动）</label>',
       '    <label><input type="checkbox" id="cHeader" checked> 信息栏</label>',
       '    <label><input type="checkbox" id="cMeasure" checked> 小节线</label>',
       '    <label><input type="checkbox" id="cSv" checked> SV 线</label>',
@@ -1026,8 +1050,41 @@ danRowLabel: DAN_VERSION_LABEL,
     });
 
     /* 密度 */
+    /* ★ 上下箭头（原生 spinner / 方向键）用来跳到「能让小节线对齐」的档位。
+     *
+     * 用户需求（2026-12-06）：
+     *   「输入栏旁边的上下箭头用来帮我跳到合适的音符密度，
+     *     步长不需要再是固定的0.01」
+     *
+     * 实现：step=1（原生箭头按一下值 +1/-1），
+     *   在 input 事件里检测「变化量恰好是 ±1」⇒ 判定为箭头/方向键操作，
+     *   改写成**下一个候选档位**；
+     *   变化量不是 ±1 ⇒ 判定为**手动输入**，原样接受
+     *   （用户明确：「如果用户自行调整音符密度…各行小节线对不齐是很正常的」）。
+     */
+    ui.pps.addEventListener('input', function () {
+      var raw = parseFloat(ui.pps.value);
+      /* ★ 基准值必须存在 **state** 里，不能用闭包局部变量 ——
+         改密度会触发 reload() 重建整个 UI（buildUI），
+         局部变量会被重置为 0 ⇒ 第一次按箭头时判定失效，
+         表现为「第一次跳到相邻整数、第二次才跳到候选密度」。
+         用户反馈：「88.83按一下箭头先变成89，再跳到111.03，
+         能不能直接跳到111.03？」
+         */
+      var old = parseFloat(state.ppsLast);
+      var v = raw;
+
+      /* 自动模式（0）不参与跳档 */
+      if (isFinite(raw) && isFinite(old) && Math.abs(raw - old - 1) < 1e-3) {
+        v = stepDensity(+1);
+      } else if (isFinite(raw) && isFinite(old) && Math.abs(raw - old + 1) < 1e-3) {
+        v = stepDensity(-1);
+      }
+      state.ppsLast = ui.pps.value = String(Number(v.toFixed(2)));
+      state.userCfg.pixelsPerSecond = isFinite(v) && v > 0 ? v : 0;
+    });
     ui.pps.addEventListener('change', function () {
-      var v = parseInt(ui.pps.value, 10);
+      var v = parseFloat(ui.pps.value);
       state.userCfg.pixelsPerSecond = isFinite(v) && v > 0 ? v : 0;
       savePrefs();
       if (state.rawText) reload();
@@ -1558,6 +1615,9 @@ danRowLabel: DAN_VERSION_LABEL,
           state.collapsed = true;
         }
         ui.pps.value = String(state.userCfg.pixelsPerSecond || 0);
+        /* ★ 同步「上一次密度值」—— 箭头跳档的判定基准。
+           UI 会被 reload() 重建，这个基准必须存在 state 里才能跨重建保留。*/
+        state.ppsLast = ui.pps.value;
         ui.root.getElementById('cHeader').checked = state.userCfg.showHeader;
         ui.root.getElementById('cMeasure').checked = state.userCfg.showMeasure;
         ui.root.getElementById('cSv').checked = state.userCfg.showSv;
